@@ -1,0 +1,27 @@
+{
+  "name": "vaulter-slides",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DOM-free presentation model, render tree, audience/presenter projection, reversible ops, and Vue viewer for PPTX (EX01).",
+  "exports": {
+    "./runtime": "./packages/runtime/src/index.ts",
+    "./vue": "./packages/vue/src/index.ts",
+    "./manifest": "./contracts/host/v1/module.json"
+  },
+  "scripts": {
+    "test": "node --test",
+    "test:contract": "node tests/consumer/host-contract.mjs"
+  },
+  "peerDependencies": {
+    "vue": "^3.5.0"
+  },
+  "peerDependenciesMeta": {
+    "vue": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=22.6.0"
+  }
+}

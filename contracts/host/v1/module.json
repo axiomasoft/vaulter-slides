@@ -1,0 +1,92 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "vaulter/slides",
+  "name": "vaulter-slides",
+  "version": "0.1.0",
+  "contractMajor": 1,
+  "viewerKey": "vaulter/slides",
+  "fallbackAction": "download-original",
+  "extensions": [
+    "pptx"
+  ],
+  "mime": [
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+  ],
+  "signatureProbe": "zip-ooxml-pptx",
+  "modes": [
+    "view",
+    "present"
+  ],
+  "requiredPorts": [
+    "session.describe",
+    "resources.open",
+    "bytes.read",
+    "bytes.close"
+  ],
+  "optionalPorts": [
+    "drafts.checkpoint",
+    "commands.execute",
+    "commands.status",
+    "jobs.start"
+  ],
+  "requires": [],
+  "commands": [
+    {
+      "id": "slides.applyOperation",
+      "requires": [
+        "commands.execute",
+        "commands.status",
+        "drafts.checkpoint"
+      ],
+      "ability": "edit"
+    },
+    {
+      "id": "slides.exportStaticCopy",
+      "requires": [
+        "jobs.start",
+        "commands.status"
+      ],
+      "ability": "export"
+    }
+  ],
+  "capabilities": {
+    "view": true,
+    "presentSecondScreen": true,
+    "staticExport": true,
+    "reversibleEdit": true,
+    "preserveUnsupportedInSource": true,
+    "audienceProjectionStripsNotesAndHidden": true,
+    "fontSubstitutionWarnings": true,
+    "animationWarnings": true,
+    "legacyPptConversionCopies": true,
+    "multiAuthorRealtime": false
+  },
+  "isolation": {
+    "allowDomInRuntime": false,
+    "audienceReceivesNotes": false,
+    "audienceReceivesHiddenSlides": false,
+    "disableFallback": "download-original"
+  },
+  "localeKeys": [
+    "slides.slide",
+    "slides.notes",
+    "slides.hidden",
+    "slides.presentAudience",
+    "slides.exportStaticCopy",
+    "slides.downloadOriginal",
+    "slides.warning.fontSubstituted",
+    "slides.warning.unsupportedAnimation",
+    "slides.warning.unsupportedElement"
+  ],
+  "publicExports": [
+    "projectDeckForRole",
+    "buildRenderTree",
+    "assertNoAudienceLeak",
+    "exportStaticCopy",
+    "applyOperation",
+    "undoOperation",
+    "convertLegacyPptToCopy",
+    "SlidesViewer",
+    "SLIDES_VIEWER_KEY"
+  ]
+}
