@@ -1,0 +1,48 @@
+{
+    "schema": "vaulter.release/v2",
+    "php": [
+        {
+            "name": "axiomasoft/vaulter-slides",
+            "path": "packages/slides",
+            "split": "axiomasoft/vaulter-slides",
+            "channel": "private",
+            "release_line": "php-slides",
+            "tag_prefix": "slides-v",
+            "license": "proprietary",
+            "access": "restricted",
+            "tested_ranges": {
+                "axiomasoft/vaulter-core": "^1.0",
+                "axiomasoft/vaulter-drive": "^1.0",
+                "axiomasoft/vaulter-documents": "^1.0",
+                "axiomasoft/vaulter-media": "^1.0"
+            }
+        }
+    ],
+    "npm": [
+        {
+            "name": "@vaulter/slides-runtime",
+            "path": "packages/runtime",
+            "api": "1",
+            "channel": "private",
+            "release_line": "npm-slides-runtime",
+            "tag_prefix": "@vaulter/slides-runtime@",
+            "registry": "https://registry.npmjs.org",
+            "access": "restricted",
+            "tested_ranges": {}
+        },
+        {
+            "name": "@vaulter/slides-vue",
+            "path": "packages/vue",
+            "api": "1",
+            "channel": "private",
+            "release_line": "npm-slides-vue",
+            "tag_prefix": "@vaulter/slides-vue@",
+            "registry": "https://registry.npmjs.org",
+            "access": "restricted",
+            "tested_ranges": {
+                "@vaulter/slides-runtime": "^1.0"
+            }
+        }
+    ],
+    "images": []
+}

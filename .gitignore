@@ -1,4 +1,9 @@
+/vendor/
+/composer.lock
 /node_modules/
+/build/
 /dist/
+packages/*/dist/
+.phpunit.cache/
 /coverage/
-/*.log
+.DS_Store
