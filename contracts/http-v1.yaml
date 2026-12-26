@@ -1,0 +1,390 @@
+openapi: 3.1.0
+info:
+  title: Vaulter Slides HTTP API
+  version: 1.0.0
+  description: >
+    Authenticated HTTP API for Vaulter Office Presentations (`vaulter/slides`).
+    Supports role-projected presentation reads (strict presenter/audience isolation),
+    optimistic-concurrency idempotent slide/shape commands, fast projection outlines,
+    and media-persisted PPTX / static-copy exports.
+servers:
+  - url: /api/vaulter-slides/v1
+security:
+  - sessionOrBearer: []
+paths:
+  /drives/{drive}/presentations:
+    post:
+      operationId: createPresentation
+      summary: Create a presentation document in a drive
+      parameters:
+        - $ref: '#/components/parameters/DriveId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                parent_id:
+                  type: [string, 'null']
+                template_node_id:
+                  type: [string, 'null']
+                deck:
+                  type: object
+                slides:
+                  type: array
+                  items:
+                    type: object
+      responses:
+        '201':
+          description: Presentation created
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+        '404':
+          $ref: '#/components/responses/Problem'
+        '413':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+
+  /presentations/{node}:
+    get:
+      operationId: showPresentation
+      summary: Read a presentation projected strictly by role (presenter or audience)
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/Role'
+      responses:
+        '200':
+          description: Projected presentation payload
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+        '404':
+          $ref: '#/components/responses/Problem'
+
+  /presentations/{node}/outline:
+    get:
+      operationId: getPresentationOutline
+      summary: Read fast outline and notes projection filtered by role
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/Role'
+      responses:
+        '200':
+          description: Presentation outline projection
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+        '404':
+          $ref: '#/components/responses/Problem'
+
+  /presentations/{node}/commands:
+    post:
+      operationId: commitPresentationCommand
+      summary: Apply one optimistic-concurrency, idempotent presentation operation
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - name: If-Match
+          in: header
+          description: Strong ETag `"{node}.{generation}.{position}"` (or provide X-Vaulter-If-Match)
+          schema:
+            type: string
+        - name: X-Vaulter-If-Match
+          in: header
+          description: Alternate strong ETag header for proxy environments
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          description: Optional idempotency key fallback when command_id is omitted
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operation]
+              properties:
+                command_id:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                expected_generation:
+                  type: [integer, 'null']
+                  minimum: 0
+                operation:
+                  type: object
+                  required: [type]
+                  properties:
+                    type:
+                      type: string
+                      enum:
+                        - move_shape
+                        - update_shape_text
+                        - set_slide_notes
+                        - set_slide_hidden
+                        - reorder_slide
+                        - add_shape
+                        - delete_shape
+                        - add_slide
+                        - duplicate_slide
+                        - delete_slide
+                        - set_slide_background
+                        - set_slide_layout
+      responses:
+        '200':
+          description: Command committed or idempotently replayed
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '412':
+          $ref: '#/components/responses/Problem'
+        '413':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '428':
+          $ref: '#/components/responses/Problem'
+
+  /presentations/{node}/commands/{command}:
+    get:
+      operationId: getPresentationCommandStatus
+      summary: Look up command receipt and status
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - name: command
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Command status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+        '404':
+          $ref: '#/components/responses/Problem'
+
+  /presentations/{node}/exports:
+    post:
+      operationId: createPresentationExport
+      summary: Create or replay an idempotent PPTX or static-copy export persisted in vaulter-media
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - name: Idempotency-Key
+          in: header
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind]
+              properties:
+                kind:
+                  type: string
+                  enum: [export_pptx, export_static_copy]
+                request_key:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                role:
+                  type: string
+                  enum: [presenter, audience]
+                options:
+                  type: object
+      responses:
+        '201':
+          description: Export created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+        '200':
+          description: Idempotent replay of existing export
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+
+  /presentations/{node}/exports/{job}:
+    get:
+      operationId: getPresentationExportStatus
+      summary: Retrieve status and diagnostics for an export job
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - name: job
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Export job details
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+        '404':
+          $ref: '#/components/responses/Problem'
+
+  /presentations/{node}/exports/{job}/download:
+    get:
+      operationId: downloadPresentationExport
+      summary: Stream completed export bytes from vaulter-media (requires Ability::Download)
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - name: job
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Export artifact stream
+          content:
+            application/vnd.openxmlformats-officedocument.presentationml.presentation:
+              schema:
+                type: string
+                format: binary
+            application/json:
+              schema:
+                type: object
+        '404':
+          $ref: '#/components/responses/Problem'
+
+components:
+  securitySchemes:
+    sessionOrBearer:
+      type: http
+      scheme: bearer
+  parameters:
+    DriveId:
+      name: drive
+      in: path
+      required: true
+      schema:
+        type: string
+    NodeId:
+      name: node
+      in: path
+      required: true
+      schema:
+        type: string
+    Role:
+      name: role
+      in: query
+      required: false
+      schema:
+        type: string
+        enum: [presenter, audience]
+        default: presenter
+  headers:
+    ETag:
+      schema:
+        type: string
+    CacheControl:
+      schema:
+        type: string
+        example: private, no-store
+  responses:
+    Problem:
+      description: RFC 9457 Problem Details error envelope
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            required: [type, title, status, code, detail, retryable, request_id, meta]
+            properties:
+              type:
+                type: string
+              title:
+                type: string
+              status:
+                type: integer
+              code:
+                type: string
+              detail:
+                type: string
+              retryable:
+                type: boolean
+              request_id:
+                type: string
+              meta:
+                type: object

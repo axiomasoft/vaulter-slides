@@ -1,11 +1,23 @@
 export {
+  SLIDE_LIMITS,
+  collectAllShapeIds,
+  collectUnsupportedPartsFromShapes,
+  containsUnsupportedShape,
+  countShapesRecursive,
   createViewState,
   deepClone,
   deepFreeze,
+  findShapeInShapes,
   findSlideById,
   findSlideIndexById,
+  isUnsafeUrl,
   resolveActiveSlideId,
+  validateBackground,
   validateDeck,
+  validateFontSpec,
+  validateShape,
+  validateSlide,
+  validateTextRuns,
   withSelection,
   withViewport,
   type AnimationDescriptor,
@@ -26,6 +38,7 @@ export {
   type ShapeId,
   type Slide,
   type SlideBackground,
+  type SlideBudgetLimits,
   type SlideId,
   type SourceFormat,
   type TableCell,
@@ -37,7 +50,7 @@ export {
   type ViewState,
   type ViewportState,
   type WarningCode,
-} from './slide.ts'
+} from './slide.js'
 
 export {
   assertNoAudienceLeak,
@@ -54,6 +67,7 @@ export {
   type RenderImageNode,
   type RenderLayerNode,
   type RenderSlideNode,
+  type RenderTableCell,
   type RenderTableNode,
   type RenderTextNode,
   type RenderTextRun,
@@ -61,10 +75,11 @@ export {
   type RenderUnsupportedNode,
   type RoleProjection,
   type StaticDeckCopy,
-} from './renderTree.ts'
+} from './renderTree.js'
 
 export {
   applyOperation,
+  applyOperationIdempotent,
   convertLegacyPptToCopy,
   createRevisionCheckpoint,
   restoreFromCheckpoint,
@@ -74,7 +89,18 @@ export {
   type OperationEnvelope,
   type OperationErrorCode,
   type OperationFailure,
+  type OperationHistory,
+  type OperationHistoryEntry,
   type OperationResult,
   type OperationSuccess,
   type SlideOperation,
-} from './operations.ts'
+} from './operations.js'
+
+export {
+  PPTX_SECURITY_BUDGETS,
+  PptxSecurityError,
+  parsePptx,
+  serializeDeckToPptx,
+  type ParsePptxOptions,
+  type PptxSecurityBudgets,
+} from './pptx.js'

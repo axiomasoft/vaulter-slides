@@ -1,27 +1,45 @@
 {
   "name": "vaulter-slides",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "DOM-free presentation model, render tree, audience/presenter projection, reversible ops, and Vue viewer for PPTX (EX01).",
+  "license": "proprietary",
+  "description": "DOM-free presentation model, bounded PPTX engine, render tree, audience/presenter projection, reversible ops, Vue 3 viewer, and Laravel module.",
+  "workspaces": [
+    "packages/runtime",
+    "packages/vue"
+  ],
   "exports": {
-    "./runtime": "./packages/runtime/src/index.ts",
-    "./vue": "./packages/vue/src/index.ts",
+    "./runtime": {
+      "types": "./packages/runtime/dist/index.d.ts",
+      "import": "./packages/runtime/dist/index.js"
+    },
+    "./vue": {
+      "types": "./packages/vue/dist/index.d.ts",
+      "import": "./packages/vue/dist/vaulter-slides-vue.js"
+    },
+    "./style.css": "./packages/vue/dist/vaulter-slides-vue.css",
     "./manifest": "./contracts/host/v1/module.json"
   },
   "scripts": {
-    "test": "node --test",
+    "typecheck": "npm run typecheck --workspace @vaulter/slides-runtime && npm run typecheck --workspace @vaulter/slides-vue",
+    "build": "npm run build --workspace @vaulter/slides-runtime && npm run build --workspace @vaulter/slides-vue",
+    "test": "vitest run",
     "test:contract": "node tests/consumer/host-contract.mjs"
   },
-  "peerDependencies": {
-    "vue": "^3.5.0"
-  },
-  "peerDependenciesMeta": {
-    "vue": {
-      "optional": true
-    }
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.1",
+    "@vue/test-utils": "^2.4.6",
+    "fflate": "^0.8.2",
+    "happy-dom": "^20.0.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vite-plugin-dts": "^4.5.0",
+    "vitest": "^3.1.1",
+    "vue": "^3.5.13",
+    "vue-tsc": "^2.2.8"
   },
   "engines": {
-    "node": ">=22.6.0"
+    "node": ">=26.13.1"
   }
 }
