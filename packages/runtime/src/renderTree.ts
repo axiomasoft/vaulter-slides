@@ -1,14 +1,18 @@
 /**
  * Platform-independent render tree builder and audience/presenter projections (EX01).
  *
- * Guarantees:
+ * Security & correctness guarantees:
  * - Zero UI/browser coupling; outputs strictly JSON-serializable, frozen trees.
- * - Audience projection strips speaker notes and hidden slides BEFORE IPC.
+ * - Audience projection and audience RenderTree strip speaker notes, hidden slides,
+ *   sourceIndex, animations, slide.unsupportedParts, deck.unsupportedParts, and
+ *   unsupported_animation warnings BEFORE crossing any IPC or serialization boundary.
  * - Deterministic layer ordering across hosts based on `layerOrder`, then `shapeId`.
- * - Explicit diagnostics for missing fonts, unsupported animations, and raw preserved elements.
+ * - Table cell fonts receive resolved fallback families just like text runs.
+ * - Recursive GroupShape traversal for rendering and unsupported-part preservation.
  */
 
 import {
+  collectUnsupportedPartsFromShapes,
   deepClone,
   deepFreeze,
   type ChartSeries,
@@ -24,14 +28,15 @@ import {
   type SlideId,
   type TableCell,
   type UnsupportedSourcePart,
-} from './slide.ts'
+} from './slide.js'
 
 export interface AudienceSlideProjection {
   readonly slideId: SlideId
+  readonly audienceIndex: number
   readonly displayIndex: number
+  readonly layout?: string
   readonly background: SlideBackground
   readonly shapes: readonly Shape[]
-  readonly unsupportedParts?: readonly UnsupportedSourcePart[]
 }
 
 export interface PresenterSlideProjection {
@@ -40,6 +45,7 @@ export interface PresenterSlideProjection {
   readonly displayIndex: number
   readonly hidden: boolean
   readonly notes: string
+  readonly layout?: string
   readonly background: SlideBackground
   readonly shapes: readonly Shape[]
   readonly animations?: Slide['animations']
@@ -76,6 +82,12 @@ export interface RenderTextRun {
   readonly substituted: boolean
 }
 
+export interface RenderTableCell extends TableCell {
+  readonly requestedFont?: FontSpec
+  readonly resolvedFontFamily?: string
+  readonly substituted?: boolean
+}
+
 interface RenderNodeBase {
   readonly shapeId: ShapeId
   readonly layerOrder: number
@@ -99,7 +111,7 @@ export interface RenderTableNode extends RenderNodeBase {
   readonly kind: 'table'
   readonly rows: number
   readonly cols: number
-  readonly cells: readonly TableCell[]
+  readonly cells: readonly RenderTableCell[]
 }
 
 export interface RenderChartNode extends RenderNodeBase {
@@ -133,10 +145,12 @@ export type RenderLayerNode =
 
 export interface RenderSlideNode {
   readonly slideId: SlideId
-  readonly sourceIndex: number
+  readonly sourceIndex?: number
+  readonly audienceIndex?: number
   readonly displayIndex: number
   readonly hidden: boolean
   readonly notes?: string
+  readonly layout?: string
   readonly background: SlideBackground
   readonly layers: readonly RenderLayerNode[]
   readonly warnings: readonly DiagnosticWarning[]
@@ -194,17 +208,27 @@ function resolveFontFamily(
 }
 
 function sortShapesDeterministically(shapes: readonly Shape[]): Shape[] {
-  return [...shapes].sort((a, b) => {
-    if (a.layerOrder !== b.layerOrder) {
-      return a.layerOrder - b.layerOrder
-    }
-    return a.shapeId.localeCompare(b.shapeId)
-  })
+  return [...shapes]
+    .map((shape): Shape => {
+      if (shape.kind === 'group') {
+        return {
+          ...shape,
+          children: sortShapesDeterministically(shape.children),
+        }
+      }
+      return shape
+    })
+    .sort((a, b) => {
+      if (a.layerOrder !== b.layerOrder) {
+        return a.layerOrder - b.layerOrder
+      }
+      return a.shapeId.localeCompare(b.shapeId)
+    })
 }
 
 /**
- * Strips presenter-only data (speaker notes, hidden slides, animation schedules)
- * for the audience role BEFORE crossing any IPC or serialization boundary.
+ * Strips presenter-only data (speaker notes, hidden slides, sourceIndex, animation schedules,
+ * slide/deck unsupportedParts) for the audience role BEFORE crossing any IPC or serialization boundary.
  */
 export function projectDeckForRole(deck: Deck, role: 'audience'): AudienceDeckProjection
 export function projectDeckForRole(deck: Deck, role: 'presenter'): PresenterDeckProjection
@@ -216,14 +240,14 @@ export function projectDeckForRole(deck: Deck, role: PresentationRole): RoleProj
       if (slide.hidden) {
         continue
       }
+      const audienceIndex = visibleSlides.length
       const projectedSlide: AudienceSlideProjection = {
         slideId: slide.slideId,
-        displayIndex: visibleSlides.length,
+        audienceIndex,
+        displayIndex: audienceIndex,
+        ...(slide.layout !== undefined ? { layout: slide.layout } : {}),
         background: deepClone(slide.background),
         shapes: deepClone(sortShapesDeterministically(slide.shapes)),
-        ...(slide.unsupportedParts && slide.unsupportedParts.length > 0
-          ? { unsupportedParts: deepClone(slide.unsupportedParts) }
-          : {}),
       }
       visibleSlides.push(projectedSlide)
     }
@@ -245,6 +269,7 @@ export function projectDeckForRole(deck: Deck, role: PresentationRole): RoleProj
     displayIndex: sourceIndex,
     hidden: slide.hidden,
     notes: slide.notes,
+    ...(slide.layout !== undefined ? { layout: slide.layout } : {}),
     background: deepClone(slide.background),
     shapes: deepClone(sortShapesDeterministically(slide.shapes)),
     ...(slide.animations && slide.animations.length > 0
@@ -270,23 +295,43 @@ export function projectDeckForRole(deck: Deck, role: PresentationRole): RoleProj
 }
 
 /**
- * Runtime/IPC boundary guard proving an audience projection contains
- * neither speaker notes nor hidden slides.
+ * Runtime/IPC boundary guard proving an audience projection OR audience RenderTree
+ * contains zero speaker notes, hidden slides, sourceIndex leaks, unsupportedParts,
+ * or presenter animation diagnostics.
  */
 export function assertNoAudienceLeak(
   projection: unknown,
   originalDeck?: Deck,
 ): void {
   if (projection === null || typeof projection !== 'object') {
-    throw new Error('Audience projection must be a non-null object')
+    throw new Error('Audience payload must be a non-null object')
   }
   const candidate = projection as Record<string, unknown>
   if (candidate.role !== 'audience') {
-    throw new Error(`Expected audience projection role, got "${String(candidate.role)}"`)
+    throw new Error(`Expected audience role, got "${String(candidate.role)}"`)
+  }
+  if ('unsupportedParts' in candidate) {
+    throw new Error('Audience leak: deck-level unsupportedParts exposed to audience')
   }
   if (!Array.isArray(candidate.slides)) {
-    throw new Error('Audience projection slides must be an array')
+    throw new Error('Audience payload slides must be an array')
   }
+
+  const checkWarnings = (warnings: unknown, scope: string): void => {
+    if (!Array.isArray(warnings)) {
+      return
+    }
+    for (const warning of warnings) {
+      if (warning !== null && typeof warning === 'object') {
+        const w = warning as Record<string, unknown>
+        if (w.code === 'unsupported_animation') {
+          throw new Error(`Audience leak: unsupported_animation warning exposed in ${scope}`)
+        }
+      }
+    }
+  }
+
+  checkWarnings(candidate.warnings, 'deck.warnings')
 
   const hiddenSlideIds = new Set<string>(
     originalDeck ? originalDeck.slides.filter((s) => s.hidden).map((s) => s.slideId) : [],
@@ -294,11 +339,20 @@ export function assertNoAudienceLeak(
 
   for (let i = 0; i < candidate.slides.length; i++) {
     const slide = candidate.slides[i] as Record<string, unknown>
+    if (slide === null || typeof slide !== 'object') {
+      throw new Error(`Audience payload slide[${i}] must be an object`)
+    }
     if ('notes' in slide) {
       throw new Error(`Audience leak: slide[${i}] ("${String(slide.slideId)}") contains notes`)
     }
     if ('animations' in slide) {
       throw new Error(`Audience leak: slide[${i}] ("${String(slide.slideId)}") exposes animations`)
+    }
+    if ('sourceIndex' in slide) {
+      throw new Error(`Audience leak: slide[${i}] ("${String(slide.slideId)}") exposes sourceIndex`)
+    }
+    if ('unsupportedParts' in slide) {
+      throw new Error(`Audience leak: slide[${i}] ("${String(slide.slideId)}") exposes unsupportedParts`)
     }
     if (slide.hidden === true) {
       throw new Error(`Audience leak: hidden slide "${String(slide.slideId)}" reached audience`)
@@ -306,6 +360,10 @@ export function assertNoAudienceLeak(
     if (typeof slide.slideId === 'string' && hiddenSlideIds.has(slide.slideId)) {
       throw new Error(`Audience leak: original hidden slide "${slide.slideId}" reached audience`)
     }
+    if (typeof slide.displayIndex === 'number' && slide.displayIndex !== i) {
+      throw new Error(`Audience leak: non-contiguous displayIndex ${slide.displayIndex} at slide[${i}]`)
+    }
+    checkWarnings(slide.warnings, `slide[${i}].warnings`)
   }
 }
 
@@ -367,7 +425,7 @@ function buildLayerNode(
       }
 
     case 'table': {
-      const cells = shape.cells.map((cell) => {
+      const cells: RenderTableCell[] = shape.cells.map((cell) => {
         if (cell.font) {
           const result = resolveFontFamily(
             cell.font.family,
@@ -389,6 +447,16 @@ function buildLayerNode(
                 col: cell.col,
               },
             })
+          }
+          return {
+            ...deepClone(cell),
+            font: {
+              ...deepClone(cell.font),
+              family: result.resolved,
+            },
+            requestedFont: deepClone(cell.font),
+            resolvedFontFamily: result.resolved,
+            substituted: result.substituted,
           }
         }
         return deepClone(cell)
@@ -458,6 +526,7 @@ function buildLayerNode(
 }
 
 export function buildRenderTree(deck: Deck, options: BuildRenderTreeOptions): RenderTree {
+  const isAudience = options.role === 'audience'
   const availableSet = options.availableFonts
     ? new Set(options.availableFonts.map(normalizeFontKey))
     : null
@@ -472,16 +541,18 @@ export function buildRenderTree(deck: Deck, options: BuildRenderTreeOptions): Re
 
   const allWarnings: DiagnosticWarning[] = []
   const slides: RenderSlideNode[] = []
-  const unsupportedCounter = { count: deck.unsupportedParts?.length ?? 0 }
+  const unsupportedCounter = {
+    count: isAudience ? 0 : (deck.unsupportedParts?.length ?? 0),
+  }
 
   deck.slides.forEach((slide, sourceIndex) => {
-    if (options.role === 'audience' && slide.hidden) {
+    if (isAudience && slide.hidden) {
       return
     }
 
     const slideWarnings: DiagnosticWarning[] = []
 
-    if (slide.animations && slide.animations.length > 0) {
+    if (!isAudience && slide.animations && slide.animations.length > 0) {
       for (const anim of slide.animations) {
         if (!anim.supported) {
           slideWarnings.push({
@@ -500,7 +571,7 @@ export function buildRenderTree(deck: Deck, options: BuildRenderTreeOptions): Re
       }
     }
 
-    if (slide.unsupportedParts && slide.unsupportedParts.length > 0) {
+    if (!isAudience && slide.unsupportedParts && slide.unsupportedParts.length > 0) {
       for (const part of slide.unsupportedParts) {
         unsupportedCounter.count += 1
         slideWarnings.push({
@@ -531,12 +602,14 @@ export function buildRenderTree(deck: Deck, options: BuildRenderTreeOptions): Re
 
     allWarnings.push(...slideWarnings)
 
+    const displayIndex = slides.length
     const slideNode: RenderSlideNode = {
       slideId: slide.slideId,
-      sourceIndex,
-      displayIndex: slides.length,
-      hidden: options.role === 'audience' ? false : slide.hidden,
-      ...(options.role === 'presenter' ? { notes: slide.notes } : {}),
+      ...(isAudience ? { audienceIndex: displayIndex } : { sourceIndex }),
+      displayIndex,
+      hidden: isAudience ? false : slide.hidden,
+      ...(isAudience ? {} : { notes: slide.notes }),
+      ...(slide.layout !== undefined ? { layout: slide.layout } : {}),
       background: deepClone(slide.background),
       layers,
       warnings: slideWarnings,
@@ -560,28 +633,26 @@ export function buildRenderTree(deck: Deck, options: BuildRenderTreeOptions): Re
 
 /**
  * Exports a detached static copy object without mutating the source deck.
- * Unsupported parts remain preserved on the copy metadata.
+ * Unsupported parts inside nested GroupShapes are recursively collected; presenter-only
+ * deck/slide unsupportedParts are withheld from audience copies.
  */
 export function exportStaticCopy(
   deck: Deck,
   options: BuildRenderTreeOptions,
 ): StaticDeckCopy {
+  const isAudience = options.role === 'audience'
   const preserved: UnsupportedSourcePart[] = []
-  if (deck.unsupportedParts) {
+  if (!isAudience && deck.unsupportedParts) {
     preserved.push(...deepClone(deck.unsupportedParts))
   }
   for (const slide of deck.slides) {
-    if (options.role === 'audience' && slide.hidden) {
+    if (isAudience && slide.hidden) {
       continue
     }
-    if (slide.unsupportedParts) {
+    if (!isAudience && slide.unsupportedParts) {
       preserved.push(...deepClone(slide.unsupportedParts))
     }
-    for (const shape of slide.shapes) {
-      if (shape.kind === 'unsupported') {
-        preserved.push(deepClone(shape.part))
-      }
-    }
+    collectUnsupportedPartsFromShapes(slide.shapes, preserved)
   }
 
   return deepFreeze({

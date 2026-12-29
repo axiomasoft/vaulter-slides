@@ -1,0 +1,111 @@
+{
+  "schema": "vaulter.slides.capabilities/v1",
+  "moduleId": "vaulter/slides",
+  "version": "1.0.0",
+  "viewerKey": "vaulter/slides",
+  "fallbackAction": "download-original",
+  "extensions": ["pptx", "ppt"],
+  "mimeTypes": [
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.ms-powerpoint"
+  ],
+  "signatureProbe": "zip-ooxml-pptx",
+  "modes": ["view", "present", "edit"],
+  "requiredPorts": [
+    "session.describe",
+    "resources.open",
+    "bytes.read",
+    "bytes.close"
+  ],
+  "optionalPorts": [
+    "drafts.checkpoint",
+    "commands.execute",
+    "commands.status",
+    "jobs.start"
+  ],
+  "limits": {
+    "maxBodyBytes": 2097152,
+    "maxSnapshotBytes": 16777216,
+    "maxSlides": 250,
+    "maxShapesPerSlide": 200,
+    "maxGroupDepth": 12,
+    "maxTableCells": 2500,
+    "maxZipBytes": 33554432,
+    "maxZipUncompressedBytes": 67108864,
+    "maxZipEntries": 1000,
+    "maxZipCompressionRatio": 100
+  },
+  "commands": [
+    {
+      "id": "slides.applyOperation",
+      "operations": [
+        "move_shape",
+        "update_shape_text",
+        "set_slide_notes",
+        "set_slide_hidden",
+        "reorder_slide",
+        "add_shape",
+        "delete_shape",
+        "add_slide",
+        "duplicate_slide",
+        "delete_slide",
+        "set_slide_background",
+        "set_slide_layout"
+      ],
+      "requires": ["commands.execute", "commands.status"],
+      "ability": "edit"
+    },
+    {
+      "id": "slides.export",
+      "kinds": ["export_pptx", "export_static_copy"],
+      "requires": ["jobs.start", "commands.status"],
+      "ability": "download"
+    }
+  ],
+  "isolation": {
+    "allowDomInRuntime": false,
+    "allowNodeBuiltinsInBrowserRuntime": false,
+    "audienceReceivesNotes": false,
+    "audienceReceivesHiddenSlides": false,
+    "audienceReceivesSourceIndex": false,
+    "audienceReceivesAnimations": false,
+    "audienceReceivesUnsupportedParts": false,
+    "disableFallback": "download-original"
+  },
+  "localeKeys": [
+    "slides.slide",
+    "slides.notes",
+    "slides.hidden",
+    "slides.presentAudience",
+    "slides.exportStaticCopy",
+    "slides.exportPptx",
+    "slides.downloadOriginal",
+    "slides.warning.fontSubstituted",
+    "slides.warning.unsupportedAnimation",
+    "slides.warning.unsupportedElement"
+  ],
+  "publicExports": {
+    "runtime": [
+      "projectDeckForRole",
+      "buildRenderTree",
+      "assertNoAudienceLeak",
+      "exportStaticCopy",
+      "applyOperation",
+      "applyOperationIdempotent",
+      "undoOperation",
+      "convertLegacyPptToCopy",
+      "parsePptx",
+      "serializeDeckToPptx",
+      "validateDeck",
+      "SLIDE_LIMITS"
+    ],
+    "vue": [
+      "SlidesViewer",
+      "createSlidesClient",
+      "SlidesApiError",
+      "SLIDES_VIEWER_KEY",
+      "SLIDES_EXTENSIONS",
+      "SLIDES_MIME_TYPES"
+    ]
+  }
+}

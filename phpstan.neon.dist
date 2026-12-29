@@ -1,0 +1,48 @@
+includes:
+    - vendor/axiomasoft/packman-devtools/config/phpstan-base.neon
+    - vendor/larastan/larastan/extension.neon
+    - vendor/phpstan/phpstan-strict-rules/rules.neon
+    - vendor/spaze/phpstan-disallowed-calls/extension.neon
+
+parameters:
+    level: max
+    tmpDir: build/phpstan
+    paths:
+        - packages/slides/src
+        - packages/slides/database
+        - packages/slides/routes
+    excludePaths:
+        - vendor/*
+        - node_modules/*
+        - .github/*
+        - release/*
+        - build/*
+    inferPrivatePropertyTypeFromConstructor: true
+
+    disallowedStaticCalls:
+        -
+            method: 'Illuminate\Support\Facades\DB::transaction()'
+            message: 'Use VaulterDatabase::transaction().'
+
+    disallowedMethodCalls:
+        -
+            method: 'Illuminate\Database\ConnectionInterface::transaction()'
+            message: 'Use VaulterDatabase::transaction().'
+        -
+            method: 'ZipArchive::extractTo()'
+            message: 'Inspect a bounded ZIP directory before reading entries.'
+
+    disallowedFunctionCalls:
+        -
+            function: 'parse_url()'
+            message: 'Use purpose-specific URL validation.'
+        -
+            function: 'env()'
+            message: 'Read environment variables from configuration files.'
+            allowIn:
+                - '*/config/*.php'
+
+    disallowedConstants:
+        -
+            constant: CURLOPT_RESOLVE
+            message: 'Pin connections explicitly without CURLOPT_RESOLVE.'

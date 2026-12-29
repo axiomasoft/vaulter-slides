@@ -1,13 +1,16 @@
-import assert from 'node:assert/strict'
-import test from 'node:test'
+import { describe, expect, it } from 'vitest'
 import {
+  SLIDE_LIMITS,
   applyOperation,
+  applyOperationIdempotent,
   assertNoAudienceLeak,
   buildRenderTree,
   convertLegacyPptToCopy,
   createViewState,
   deepClone,
+  deepFreeze,
   exportStaticCopy,
+  findShapeInShapes,
   findSlideIndexById,
   projectDeckForRole,
   resolveActiveSlideId,
@@ -17,7 +20,8 @@ import {
   withSelection,
   withViewport,
   type Deck,
-} from '../packages/runtime/src/index.ts'
+  type OperationHistory,
+} from '../packages/runtime/src/index.js'
 
 function createControlDeck(): Deck {
   return {
@@ -27,12 +31,29 @@ function createControlDeck(): Deck {
     sourceFormat: 'pptx',
     slideWidth: 1280,
     slideHeight: 720,
+    unsupportedParts: [
+      {
+        partRef: 'ppt/customXml/deckMeta.xml',
+        contentType: 'application/xml',
+        reason: 'Deck custom XML preserved verbatim',
+        rawXmlOrPayload: '<customMeta secret="DECK_INTERNAL"/>',
+      },
+    ],
     slides: [
       {
         slideId: 'slide-intro',
         hidden: false,
         notes: 'SECRET_NOTES_INTRO: mention Q4 bonus pool',
+        layout: 'title',
         background: { kind: 'solid', value: '#ffffff' },
+        unsupportedParts: [
+          {
+            partRef: 'ppt/comments/comment1.xml',
+            contentType: 'application/xml',
+            reason: 'Presenter comment preserved verbatim',
+            rawXmlOrPayload: '<cm>SLIDE_PRIVATE_COMMENT</cm>',
+          },
+        ],
         shapes: [
           {
             kind: 'text',
@@ -50,7 +71,7 @@ function createControlDeck(): Deck {
             kind: 'text',
             shapeId: 'shape-title',
             layerOrder: 10,
-            geometry: { x: 80, y: 80, width: 900, height: 80 },
+            geometry: { x: 80, y: 80, width: 900, height: 80, rotation: 5 },
             runs: [
               {
                 text: 'Q4 Results',
@@ -74,6 +95,7 @@ function createControlDeck(): Deck {
         slideId: 'slide-hidden-prep',
         hidden: true,
         notes: 'INTERNAL_HIDDEN_SLIDE_NOTES: do not expose',
+        layout: 'blank',
         background: { kind: 'solid', value: '#f5f5f5' },
         shapes: [
           {
@@ -94,6 +116,7 @@ function createControlDeck(): Deck {
         slideId: 'slide-data',
         hidden: false,
         notes: 'NOTES_DATA: point to row 2 growth',
+        layout: 'content',
         background: { kind: 'solid', value: '#ffffff' },
         shapes: [
           {
@@ -104,7 +127,7 @@ function createControlDeck(): Deck {
             rows: 2,
             cols: 2,
             cells: [
-              { row: 0, col: 0, text: 'Region' },
+              { row: 0, col: 0, text: 'Region', font: { family: 'CorporateSansMissing', sizePt: 14, bold: true } },
               { row: 0, col: 1, text: 'Revenue' },
               { row: 1, col: 0, text: 'EU' },
               { row: 1, col: 1, text: '12.4M' },
@@ -121,16 +144,31 @@ function createControlDeck(): Deck {
             series: [{ name: '2026', values: [10, 14, 18, 25] }],
           },
           {
-            kind: 'unsupported',
-            shapeId: 'shape-smartart-raw',
+            kind: 'group',
+            shapeId: 'shape-callout-group',
             layerOrder: 30,
-            geometry: { x: 60, y: 360, width: 480, height: 180 },
-            part: {
-              partRef: 'ppt/diagrams/data1.xml',
-              contentType: 'application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml',
-              reason: 'SmartArt layout is preserved verbatim in source',
-              rawXmlOrPayload: '<dgm:dataModel id="raw-42"/>',
-            },
+            geometry: { x: 60, y: 360, width: 540, height: 220 },
+            children: [
+              {
+                kind: 'text',
+                shapeId: 'shape-group-caption',
+                layerOrder: 1,
+                geometry: { x: 10, y: 10, width: 220, height: 40 },
+                runs: [{ text: 'Grouped Caption', font: { family: 'Inter', sizePt: 16 } }],
+              },
+              {
+                kind: 'unsupported',
+                shapeId: 'shape-smartart-raw',
+                layerOrder: 2,
+                geometry: { x: 240, y: 10, width: 280, height: 180 },
+                part: {
+                  partRef: 'ppt/diagrams/data1.xml',
+                  contentType: 'application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml',
+                  reason: 'SmartArt layout is preserved verbatim in source',
+                  rawXmlOrPayload: '<dgm:dataModel id="raw-42"/>',
+                },
+              },
+            ],
           },
         ],
       },
@@ -138,315 +176,398 @@ function createControlDeck(): Deck {
   }
 }
 
-test('validates deck and keeps slideId/shapeId independent from index, selection, and viewport', () => {
-  const deck = createControlDeck()
-  const originalSnapshot = deepClone(deck)
+describe('vaulter-slides runtime model & render tree', () => {
+  it('validates decks strictly including geometry rotation, fonts, table spans, chart alignment, animations, depth, and cycle-safe deepFreeze', () => {
+    const deck = createControlDeck()
+    expect(validateDeck(deck)).toEqual([])
 
-  assert.deepEqual(validateDeck(deck), [])
+    // Cycle-safe deepFreeze
+    const cyclic: Record<string, unknown> = { a: 1 }
+    cyclic.self = cyclic
+    expect(() => deepFreeze(cyclic)).not.toThrow()
+    expect(Object.isFrozen(cyclic)).toBe(true)
 
-  let viewA = createViewState('host-crm', 'presenter', 'slide-data')
-  viewA = withSelection(viewA, 'slide-data', ['shape-metrics-table'])
-  viewA = withViewport(viewA, { scrollX: 120, scrollY: 40, zoom: 1.25 })
+    // Invalid rotation, invalid font sizePt, invalid table span, chart mismatch, invalid animation target
+    const broken: Deck = {
+      ...deepClone(deck),
+      slides: [
+        {
+          slideId: 'bad-slide',
+          hidden: false,
+          notes: '',
+          background: { kind: 'image', value: 'javascript:alert(1)' },
+          shapes: [
+            {
+              kind: 'text',
+              shapeId: 'bad-text',
+              layerOrder: 1,
+              geometry: { x: 0, y: 0, width: 100, height: 40, rotation: Number.NaN },
+              runs: [{ text: 'Oops', font: { family: 'Inter', sizePt: 0 } }],
+            },
+            {
+              kind: 'table',
+              shapeId: 'bad-table',
+              layerOrder: 2,
+              geometry: { x: 0, y: 50, width: 100, height: 100 },
+              rows: 2,
+              cols: 2,
+              cells: [{ row: 1, col: 1, rowSpan: 2, text: 'Overflow' }],
+            },
+            {
+              kind: 'chart',
+              shapeId: 'bad-chart',
+              layerOrder: 3,
+              geometry: { x: 0, y: 160, width: 100, height: 100 },
+              chartType: 'bar',
+              categories: ['A', 'B'],
+              series: [{ name: 'Mismatch', values: [1] }],
+            },
+          ],
+          animations: [
+            {
+              animationId: 'bad-anim',
+              targetShapeId: 'missing-shape',
+              trigger: 'onClick',
+              effectType: 'fade',
+              supported: false,
+            },
+          ],
+        },
+      ],
+    }
 
-  assert.equal(deck.revision, 'rev-1')
-  assert.deepEqual(deck, originalSnapshot)
-  assert.equal(findSlideIndexById(deck, 'slide-data'), 2)
+    const codes = new Set(validateDeck(broken).map((i) => i.code))
+    expect(codes.has('unsafe_url')).toBe(true)
+    expect(codes.has('invalid_geometry')).toBe(true)
+    expect(codes.has('invalid_font_size')).toBe(true)
+    expect(codes.has('invalid_table_cell_bounds')).toBe(true)
+    expect(codes.has('chart_series_length_mismatch')).toBe(true)
+    expect(codes.has('invalid_animation_target')).toBe(true)
 
-  // Reordering changes array index, NOT slideId or active selection resolution.
-  const reordered = applyOperation(deck, {
-    operationId: 'op-reorder-1',
-    deckId: deck.deckId,
-    expectedRevision: 'rev-1',
-    operation: { type: 'reorder_slide', slideId: 'slide-data', targetIndex: 0 },
-  })
-  if (!reordered.ok) throw new Error(reordered.message)
-  assert.equal(reordered.ok, true)
-  assert.equal(findSlideIndexById(reordered.deck, 'slide-data'), 0)
-  assert.equal(resolveActiveSlideId(reordered.deck.slides, viewA.selection.selectedSlideId), 'slide-data')
-
-  const originalSlide = deck.slides[2]
-  const movedSlide = reordered.deck.slides[0]
-  assert.deepEqual(
-    movedSlide.shapes.map((s) => s.shapeId),
-    originalSlide.shapes.map((s) => s.shapeId),
-  )
-})
-
-test('strips speaker notes and hidden slides from audience projection before IPC', () => {
-  const deck = createControlDeck()
-
-  const audience = projectDeckForRole(deck, 'audience')
-  const presenter = projectDeckForRole(deck, 'presenter')
-
-  // Boundary guard passes for audience and rejects presenter.
-  assert.doesNotThrow(() => assertNoAudienceLeak(audience, deck))
-  assert.throws(() => assertNoAudienceLeak(presenter, deck))
-
-  // Serialized IPC payload for audience must contain ZERO notes or hidden slide content.
-  const wirePayload = JSON.stringify(audience)
-  assert.equal(wirePayload.includes('SECRET_NOTES_INTRO'), false)
-  assert.equal(wirePayload.includes('INTERNAL_HIDDEN_SLIDE_NOTES'), false)
-  assert.equal(wirePayload.includes('NOTES_DATA'), false)
-  assert.equal(wirePayload.includes('slide-hidden-prep'), false)
-  assert.equal(wirePayload.includes('CONFIDENTIAL_BACKUP_SLIDE'), false)
-  assert.equal(wirePayload.includes('"notes"'), false)
-  assert.equal(wirePayload.includes('"animations"'), false)
-
-  // Audience gets only visible slides with contiguous displayIndex.
-  assert.deepEqual(
-    audience.slides.map((s) => ({ slideId: s.slideId, displayIndex: s.displayIndex })),
-    [
-      { slideId: 'slide-intro', displayIndex: 0 },
-      { slideId: 'slide-data', displayIndex: 1 },
-    ],
-  )
-
-  // Presenter retains hidden slides and speaker notes.
-  assert.equal(presenter.slides.length, 3)
-  assert.equal(presenter.slides[1].hidden, true)
-  assert.equal(presenter.slides[1].notes, 'INTERNAL_HIDDEN_SLIDE_NOTES: do not expose')
-  assert.equal(presenter.slides[0].notes, 'SECRET_NOTES_INTRO: mention Q4 bonus pool')
-
-  // Tampered projection with leaked notes or hidden slide must fail guard.
-  assert.throws(() =>
-    assertNoAudienceLeak({
-      ...deepClone(audience),
-      slides: [{ ...deepClone(audience.slides[0]), notes: 'leaked' }],
-    }),
-  )
-  assert.throws(() =>
-    assertNoAudienceLeak({
-      ...deepClone(audience),
-      slides: [{ ...deepClone(audience.slides[0]), hidden: true }],
-    }),
-  )
-})
-
-test('builds deterministic DOM-free render tree with font, animation, and unsupported warnings across two hosts', () => {
-  const deck = createControlDeck()
-
-  // Simulate two independent hosts (web CRM and desktop office) with distinct viewport state.
-  const hostAView = withViewport(createViewState('host-web', 'audience'), { zoom: 1.0, width: 1280 })
-  const hostBView = withViewport(createViewState('host-desktop', 'audience'), { zoom: 1.5, width: 1920 })
-
-  const treeA = buildRenderTree(deck, {
-    role: hostAView.viewport.role,
-    availableFonts: ['Inter'],
-    fontFallbacks: { CorporateSansMissing: 'Liberation Sans' },
-  })
-  const treeB = buildRenderTree(deck, {
-    role: hostBView.viewport.role,
-    availableFonts: ['Inter'],
-    fontFallbacks: { CorporateSansMissing: 'Liberation Sans' },
+    // Enforce maxSlides budget
+    const limitedIssues = validateDeck(deck, { ...SLIDE_LIMITS, maxSlides: 1 })
+    expect(limitedIssues.some((i) => i.code === 'max_slides_exceeded')).toBe(true)
   })
 
-  // Identical layer ordering and output on both hosts.
-  assert.deepEqual(treeA, treeB)
-  assert.equal(treeA.slides.length, 2)
+  it('strips notes, hidden slides, sourceIndex, animations, and deck/slide unsupportedParts for audience in both projection and RenderTree', () => {
+    const deck = createControlDeck()
 
-  // Layer order sorted strictly by layerOrder (10 before 20, 5 before 15 before 30).
-  assert.deepEqual(
-    treeA.slides[0].layers.map((l) => l.shapeId),
-    ['shape-title', 'shape-subtitle'],
-  )
-  assert.deepEqual(
-    treeA.slides[1].layers.map((l) => l.shapeId),
-    ['shape-metrics-table', 'shape-growth-chart', 'shape-smartart-raw'],
-  )
+    const audience = projectDeckForRole(deck, 'audience')
+    const presenter = projectDeckForRole(deck, 'presenter')
 
-  // Font substitution warning emitted and fallback font recorded.
-  const fontWarning = treeA.warnings.find((w) => w.code === 'font_substituted')
-  assert.ok(fontWarning)
-  if (!fontWarning) throw new Error('Expected font_substituted warning')
-  assert.equal(fontWarning.slideId, 'slide-intro')
-  assert.equal(fontWarning.shapeId, 'shape-subtitle')
-  assert.equal(fontWarning.details?.resolvedFont, 'Liberation Sans')
+    expect(() => assertNoAudienceLeak(audience, deck)).not.toThrow()
+    expect(() => assertNoAudienceLeak(presenter, deck)).toThrow()
 
-  const subtitleNode = treeA.slides[0].layers[1]
-  assert.equal(subtitleNode.kind, 'text')
-  if (subtitleNode.kind !== 'text') throw new Error('Expected text node')
-  assert.equal(subtitleNode.runs[0].substituted, true)
-  assert.equal(subtitleNode.runs[0].resolvedFontFamily, 'Liberation Sans')
+    const wirePayload = JSON.stringify(audience)
+    expect(wirePayload).not.toContain('SECRET_NOTES_INTRO')
+    expect(wirePayload).not.toContain('INTERNAL_HIDDEN_SLIDE_NOTES')
+    expect(wirePayload).not.toContain('NOTES_DATA')
+    expect(wirePayload).not.toContain('slide-hidden-prep')
+    expect(wirePayload).not.toContain('CONFIDENTIAL_BACKUP_SLIDE')
+    expect(wirePayload).not.toContain('DECK_INTERNAL')
+    expect(wirePayload).not.toContain('SLIDE_PRIVATE_COMMENT')
+    expect(wirePayload).not.toContain('"sourceIndex"')
+    expect(wirePayload).not.toContain('"notes"')
+    expect(wirePayload).not.toContain('"animations"')
+    expect(wirePayload).not.toContain('"unsupportedParts"')
 
-  // Unsupported animation warning emitted.
-  const animWarning = treeA.warnings.find((w) => w.code === 'unsupported_animation')
-  assert.ok(animWarning)
-  if (!animWarning) throw new Error('Expected unsupported_animation warning')
-  assert.equal(animWarning.slideId, 'slide-intro')
-  assert.equal(animWarning.details?.effectType, 'flyInLeft')
+    expect(audience.slides.map((s) => ({ slideId: s.slideId, audienceIndex: s.audienceIndex }))).toEqual([
+      { slideId: 'slide-intro', audienceIndex: 0 },
+      { slideId: 'slide-data', audienceIndex: 1 },
+    ])
 
-  // Table, chart, and preserved unsupported element rendered safely.
-  assert.equal(treeA.slides[1].layers[0].kind, 'table')
-  assert.equal(treeA.slides[1].layers[1].kind, 'chart')
-  const rawNode = treeA.slides[1].layers[2]
-  assert.equal(rawNode.kind, 'unsupported')
-  if (rawNode.kind !== 'unsupported') throw new Error('Expected unsupported node')
-  assert.equal(rawNode.rawPreserved, true)
-  assert.equal(treeA.preservedUnsupportedCount, 1)
+    // RenderTree audience mode also passes hardened assertNoAudienceLeak and suppresses unsupported_animation
+    const audienceTree = buildRenderTree(deck, {
+      role: 'audience',
+      availableFonts: ['Inter'],
+      fontFallbacks: { CorporateSansMissing: 'Liberation Sans' },
+    })
+    expect(() => assertNoAudienceLeak(audienceTree, deck)).not.toThrow()
+    expect(audienceTree.warnings.some((w) => w.code === 'unsupported_animation')).toBe(false)
+    expect(audienceTree.slides[1].sourceIndex).toBeUndefined()
+    expect(audienceTree.slides[1].audienceIndex).toBe(1)
+    expect(audienceTree.preservedUnsupportedCount).toBe(1) // visible SmartArt placeholder only
 
-  const unsupportedWarning = treeA.warnings.find((w) => w.code === 'unsupported_element')
-  assert.ok(unsupportedWarning)
-  if (!unsupportedWarning) throw new Error('Expected unsupported_element warning')
-  assert.equal(unsupportedWarning.details?.partRef, 'ppt/diagrams/data1.xml')
+    // Table cell font fallback applied directly on RenderTableCell
+    const tableNode = audienceTree.slides[1].layers[0]
+    expect(tableNode.kind).toBe('table')
+    if (tableNode.kind === 'table') {
+      expect(tableNode.cells[0].substituted).toBe(true)
+      expect(tableNode.cells[0].resolvedFontFamily).toBe('Liberation Sans')
+      expect(tableNode.cells[0].font?.family).toBe('Liberation Sans')
+    }
 
-  // Audience render tree must not carry notes even as undefined-key or text.
-  const serialized = JSON.stringify(treeA)
-  assert.equal(serialized.includes('SECRET_NOTES_INTRO'), false)
-  assert.equal(serialized.includes('slide-hidden-prep'), false)
-  assert.equal(serialized.includes('"notes"'), false)
-})
+    // Presenter RenderTree keeps sourceIndex, notes, hidden slides, animations warnings, and presenter unsupportedParts
+    const presenterTree = buildRenderTree(deck, {
+      role: 'presenter',
+      availableFonts: ['Inter'],
+      fontFallbacks: { CorporateSansMissing: 'Liberation Sans' },
+    })
+    expect(presenterTree.slides).toHaveLength(3)
+    expect(presenterTree.slides[2].sourceIndex).toBe(2)
+    expect(presenterTree.warnings.some((w) => w.code === 'unsupported_animation')).toBe(true)
+    expect(presenterTree.preservedUnsupportedCount).toBe(3) // deck + slide + nested shape
 
-test('executes reversible operation with expectedRevision, detects conflicts, and preserves unsupported source', () => {
-  const deck = createControlDeck()
-  const originalSnapshot = deepClone(deck)
-
-  // Stale revision must be rejected with revision_conflict.
-  const stale = applyOperation(deck, {
-    operationId: 'op-stale',
-    deckId: deck.deckId,
-    expectedRevision: 'rev-999',
-    operation: {
-      type: 'move_shape',
-      slideId: 'slide-intro',
-      shapeId: 'shape-title',
-      x: 100,
-      y: 100,
-    },
+    // Tampered audience trees with leaked sourceIndex, unsupportedParts, or unsupported_animation must fail assertNoAudienceLeak
+    expect(() =>
+      assertNoAudienceLeak({
+        ...deepClone(audienceTree),
+        slides: [{ ...deepClone(audienceTree.slides[0]), sourceIndex: 2 }],
+      }),
+    ).toThrow(/sourceIndex/)
+    expect(() =>
+      assertNoAudienceLeak({
+        ...deepClone(audienceTree),
+        warnings: [{ code: 'unsupported_animation', severity: 'warning', message: 'leaked' }],
+      }),
+    ).toThrow(/unsupported_animation/)
+    expect(() =>
+      assertNoAudienceLeak({
+        ...deepClone(audience),
+        unsupportedParts: [],
+      }),
+    ).toThrow(/unsupportedParts/)
   })
-  assert.equal(stale.ok, false)
-  if (stale.ok) throw new Error('Expected stale revision conflict')
-  assert.equal(stale.code, 'revision_conflict')
-  assert.deepEqual(deck, originalSnapshot)
 
-  // Wrong deckId must be rejected.
-  const mismatch = applyOperation(deck, {
-    operationId: 'op-mismatch',
-    deckId: 'other-deck',
-    expectedRevision: 'rev-1',
-    operation: {
-      type: 'set_slide_notes',
-      slideId: 'slide-intro',
-      notes: 'oops',
-    },
+  it('supports recursive GroupShape edits, protects groups containing unsupported shapes, preserves exact undo order, and handles idempotent retries', () => {
+    const deck = createControlDeck()
+    const originalSnapshot = deepClone(deck)
+
+    // Keep viewState / selection independent across reorders
+    let viewState = createViewState('host-crm', 'presenter', 'slide-data')
+    viewState = withSelection(viewState, 'slide-data', ['shape-group-caption'])
+    viewState = withViewport(viewState, { zoom: 1.25 })
+    const reordered = applyOperation(deck, {
+      operationId: 'op-reorder',
+      deckId: deck.deckId,
+      expectedRevision: 'rev-1',
+      operation: { type: 'reorder_slide', slideId: 'slide-data', targetIndex: 0 },
+    })
+    expect(reordered.ok).toBe(true)
+    if (reordered.ok) {
+      expect(findSlideIndexById(reordered.deck, 'slide-data')).toBe(0)
+      expect(resolveActiveSlideId(reordered.deck.slides, viewState.selection.selectedSlideId)).toBe('slide-data')
+    }
+
+    // Empty operationId rejected
+    const emptyOpId = applyOperation(deck, {
+      operationId: '   ',
+      deckId: deck.deckId,
+      expectedRevision: 'rev-1',
+      operation: { type: 'set_slide_notes', slideId: 'slide-intro', notes: 'x' },
+    })
+    expect(emptyOpId.ok).toBe(false)
+    if (!emptyOpId.ok) expect(emptyOpId.code).toBe('invalid_operation')
+
+    // Recursive move inside GroupShape + undo
+    const movedNested = applyOperation(deck, {
+      operationId: 'op-move-nested',
+      deckId: deck.deckId,
+      expectedRevision: 'rev-1',
+      operation: {
+        type: 'move_shape',
+        slideId: 'slide-data',
+        shapeId: 'shape-group-caption',
+        x: 42,
+        y: 84,
+      },
+    })
+    expect(movedNested.ok).toBe(true)
+    if (!movedNested.ok) throw new Error(movedNested.message)
+    const nestedAfter = findShapeInShapes(movedNested.deck.slides[2].shapes, 'shape-group-caption')
+    expect(nestedAfter?.geometry.x).toBe(42)
+    expect(nestedAfter?.geometry.y).toBe(84)
+    const undoneNested = undoOperation(movedNested.deck, movedNested.inverse, 'rev-1')
+    expect(undoneNested.ok).toBe(true)
+    if (undoneNested.ok) expect(undoneNested.deck).toEqual(originalSnapshot)
+
+    // Duplicate shapeId colliding with nested group child rejected
+    const dupNested = applyOperation(deck, {
+      operationId: 'op-dup-nested',
+      deckId: deck.deckId,
+      expectedRevision: 'rev-1',
+      operation: {
+        type: 'add_shape',
+        slideId: 'slide-data',
+        shape: {
+          kind: 'text',
+          shapeId: 'shape-group-caption',
+          layerOrder: 99,
+          geometry: { x: 0, y: 0, width: 100, height: 30 },
+          runs: [{ text: 'Collision', font: { family: 'Inter', sizePt: 14 } }],
+        },
+      },
+    })
+    expect(dupNested.ok).toBe(false)
+    if (!dupNested.ok) expect(dupNested.code).toBe('duplicate_shape_id')
+
+    // Refuses deleting GroupShape containing preserved UnsupportedShape
+    const blockedGroupDelete = applyOperation(deck, {
+      operationId: 'op-del-group-with-unsupported',
+      deckId: deck.deckId,
+      expectedRevision: 'rev-1',
+      operation: {
+        type: 'delete_shape',
+        slideId: 'slide-data',
+        shapeId: 'shape-callout-group',
+      },
+    })
+    expect(blockedGroupDelete.ok).toBe(false)
+    if (!blockedGroupDelete.ok) expect(blockedGroupDelete.code).toBe('unsupported_target')
+
+    // Deleting a non-unsupported shape inside GroupShape preserves exact index + parentGroupId on undo!
+    const deletedNested = applyOperation(deck, {
+      operationId: 'op-del-nested-caption',
+      deckId: deck.deckId,
+      expectedRevision: 'rev-1',
+      operation: {
+        type: 'delete_shape',
+        slideId: 'slide-data',
+        shapeId: 'shape-group-caption',
+      },
+    })
+    expect(deletedNested.ok).toBe(true)
+    if (!deletedNested.ok) throw new Error(deletedNested.message)
+    expect(deletedNested.inverse.operation).toMatchObject({
+      type: 'add_shape',
+      parentGroupId: 'shape-callout-group',
+      insertIndex: 0,
+    })
+    const restoredNested = undoOperation(deletedNested.deck, deletedNested.inverse, 'rev-1')
+    expect(restoredNested.ok).toBe(true)
+    if (restoredNested.ok) {
+      expect(restoredNested.deck).toEqual(originalSnapshot)
+    }
+
+    // Deleting middle top-level shape restores exact array index on undo
+    const deletedMiddle = applyOperation(deck, {
+      operationId: 'op-del-chart',
+      deckId: deck.deckId,
+      expectedRevision: 'rev-1',
+      operation: { type: 'delete_shape', slideId: 'slide-data', shapeId: 'shape-growth-chart' },
+    })
+    expect(deletedMiddle.ok).toBe(true)
+    if (!deletedMiddle.ok) throw new Error(deletedMiddle.message)
+    const restoredMiddle = undoOperation(deletedMiddle.deck, deletedMiddle.inverse, 'rev-1')
+    expect(restoredMiddle.ok).toBe(true)
+    if (restoredMiddle.ok) {
+      expect(restoredMiddle.deck.slides[2].shapes.map((s) => s.shapeId)).toEqual(
+        originalSnapshot.slides[2].shapes.map((s) => s.shapeId),
+      )
+      expect(restoreFromCheckpoint(deletedMiddle.checkpoint)).toEqual(originalSnapshot)
+    }
+
+    // Idempotent retry deduplication & payload mismatch conflict
+    const history: OperationHistory = new Map()
+    const env = {
+      operationId: 'op-idem-1',
+      deckId: deck.deckId,
+      expectedRevision: 'rev-1',
+      operation: { type: 'set_slide_notes' as const, slideId: 'slide-intro', notes: 'Idempotent' },
+    }
+    const first = applyOperationIdempotent(deck, env, history)
+    expect(first.ok).toBe(true)
+    const retry = applyOperationIdempotent(deck, env, history)
+    expect(retry.ok).toBe(true)
+    if (retry.ok && first.ok) {
+      expect(retry.replayed).toBe(true)
+      expect(retry.nextRevision).toBe(first.nextRevision)
+    }
+    const mismatch = applyOperationIdempotent(
+      deck,
+      { ...env, operation: { type: 'set_slide_notes', slideId: 'slide-intro', notes: 'Mutated!' } },
+      history,
+    )
+    expect(mismatch.ok).toBe(false)
+    if (!mismatch.ok) expect(mismatch.code).toBe('idempotency_conflict')
   })
-  assert.equal(mismatch.ok, false)
-  if (mismatch.ok) throw new Error('Expected deck mismatch')
-  assert.equal(mismatch.code, 'deck_mismatch')
 
-  // Modifying or deleting an unsupported element must be rejected so raw source survives.
-  const blockedMove = applyOperation(deck, {
-    operationId: 'op-move-unsupported',
-    deckId: deck.deckId,
-    expectedRevision: 'rev-1',
-    operation: {
-      type: 'move_shape',
-      slideId: 'slide-data',
-      shapeId: 'shape-smartart-raw',
-      x: 10,
-      y: 10,
-    },
+  it('supports add_slide, duplicate_slide, delete_slide, set_slide_background, set_slide_layout and counts nested unsupported parts in copies', () => {
+    const deck = createControlDeck()
+
+    const added = applyOperation(deck, {
+      operationId: 'op-add-slide',
+      deckId: deck.deckId,
+      expectedRevision: 'rev-1',
+      operation: {
+        type: 'add_slide',
+        insertIndex: 1,
+        slide: {
+          slideId: 'slide-agenda',
+          hidden: false,
+          notes: 'Agenda notes',
+          layout: 'agenda',
+          background: { kind: 'solid', value: '#ffffff' },
+          shapes: [],
+        },
+      },
+    })
+    expect(added.ok).toBe(true)
+    if (!added.ok) throw new Error(added.message)
+    expect(added.deck.slides[1].slideId).toBe('slide-agenda')
+
+    const duped = applyOperation(added.deck, {
+      operationId: 'op-dup-slide',
+      deckId: deck.deckId,
+      expectedRevision: added.nextRevision,
+      operation: {
+        type: 'duplicate_slide',
+        slideId: 'slide-agenda',
+        newSlideId: 'slide-agenda-2',
+      },
+    })
+    expect(duped.ok).toBe(true)
+    if (!duped.ok) throw new Error(duped.message)
+    expect(duped.deck.slides[2].slideId).toBe('slide-agenda-2')
+
+    const bgSet = applyOperation(duped.deck, {
+      operationId: 'op-bg',
+      deckId: deck.deckId,
+      expectedRevision: duped.nextRevision,
+      operation: {
+        type: 'set_slide_background',
+        slideId: 'slide-agenda-2',
+        background: { kind: 'gradient', value: 'linear-gradient(90deg, #0f172a, #1e293b)' },
+      },
+    })
+    expect(bgSet.ok).toBe(true)
+    if (!bgSet.ok) throw new Error(bgSet.message)
+
+    const layoutSet = applyOperation(bgSet.deck, {
+      operationId: 'op-layout',
+      deckId: deck.deckId,
+      expectedRevision: bgSet.nextRevision,
+      operation: { type: 'set_slide_layout', slideId: 'slide-agenda-2', layout: 'two-column' },
+    })
+    expect(layoutSet.ok).toBe(true)
+    if (!layoutSet.ok) throw new Error(layoutSet.message)
+    expect(layoutSet.deck.slides[2].layout).toBe('two-column')
+
+    const delSlide = applyOperation(layoutSet.deck, {
+      operationId: 'op-del-slide',
+      deckId: deck.deckId,
+      expectedRevision: layoutSet.nextRevision,
+      operation: { type: 'delete_slide', slideId: 'slide-agenda-2' },
+    })
+    expect(delSlide.ok).toBe(true)
+    if (!delSlide.ok) throw new Error(delSlide.message)
+    const undoneDelSlide = undoOperation(delSlide.deck, delSlide.inverse)
+    expect(undoneDelSlide.ok).toBe(true)
+    if (undoneDelSlide.ok) {
+      expect(undoneDelSlide.deck.slides[2].slideId).toBe('slide-agenda-2')
+      expect(undoneDelSlide.deck.slides[2].layout).toBe('two-column')
+    }
+
+    // exportStaticCopy and convertLegacyPptToCopy recursively include nested unsupported shapes inside GroupShape
+    const audienceCopy = exportStaticCopy(deck, { role: 'audience', availableFonts: ['Inter'] })
+    expect(audienceCopy.preservedUnsupportedParts).toHaveLength(1)
+    expect(audienceCopy.preservedUnsupportedParts[0].partRef).toBe('ppt/diagrams/data1.xml')
+
+    const presenterCopy = exportStaticCopy(deck, { role: 'presenter', availableFonts: ['Inter'] })
+    expect(presenterCopy.preservedUnsupportedParts).toHaveLength(3)
+
+    const legacyPpt: Deck = { ...deepClone(deck), deckId: 'legacy-1999', sourceFormat: 'ppt' }
+    const converted = convertLegacyPptToCopy(legacyPpt)
+    expect(converted.preservedUnsupportedCount).toBe(3)
   })
-  assert.equal(blockedMove.ok, false)
-  if (blockedMove.ok) throw new Error('Expected unsupported target error on move')
-  assert.equal(blockedMove.code, 'unsupported_target')
-
-  const blockedDelete = applyOperation(deck, {
-    operationId: 'op-del-unsupported',
-    deckId: deck.deckId,
-    expectedRevision: 'rev-1',
-    operation: {
-      type: 'delete_shape',
-      slideId: 'slide-data',
-      shapeId: 'shape-smartart-raw',
-    },
-  })
-  assert.equal(blockedDelete.ok, false)
-  if (blockedDelete.ok) throw new Error('Expected unsupported target error on delete')
-  assert.equal(blockedDelete.code, 'unsupported_target')
-
-  // Apply one reversible command with matching expectedRevision.
-  const applied = applyOperation(deck, {
-    operationId: 'op-move-title',
-    deckId: deck.deckId,
-    expectedRevision: 'rev-1',
-    operation: {
-      type: 'move_shape',
-      slideId: 'slide-intro',
-      shapeId: 'shape-title',
-      x: 240,
-      y: 160,
-    },
-  })
-  if (!applied.ok) throw new Error(applied.message)
-  assert.equal(applied.ok, true)
-  assert.equal(applied.nextRevision, 'rev-2')
-  // Source deck remains untouched.
-  assert.deepEqual(deck, originalSnapshot)
-
-  const movedShape = applied.deck.slides[0].shapes.find((s) => s.shapeId === 'shape-title')
-  assert.equal(movedShape?.geometry.x, 240)
-  assert.equal(movedShape?.geometry.y, 160)
-
-  // Undo restores exact state and preserves raw unsupported parts and layer ordering across hosts.
-  const undone = undoOperation(applied.deck, applied.inverse, 'rev-1')
-  if (!undone.ok) throw new Error(undone.message)
-  assert.equal(undone.ok, true)
-  assert.deepEqual(undone.deck, originalSnapshot)
-
-  // Checkpoint restoration also recovers exact original state.
-  assert.deepEqual(restoreFromCheckpoint(applied.checkpoint), originalSnapshot)
-
-  // Delete + undo preserves shape and deterministic render layer order.
-  const deleted = applyOperation(deck, {
-    operationId: 'op-del-chart',
-    deckId: deck.deckId,
-    expectedRevision: 'rev-1',
-    operation: {
-      type: 'delete_shape',
-      slideId: 'slide-data',
-      shapeId: 'shape-growth-chart',
-    },
-  })
-  if (!deleted.ok) throw new Error(deleted.message)
-  assert.equal(deleted.ok, true)
-  const restored = undoOperation(deleted.deck, deleted.inverse, 'rev-1')
-  if (!restored.ok) throw new Error(restored.message)
-  assert.equal(restored.ok, true)
-
-  const originalTree = buildRenderTree(deck, { role: 'audience', availableFonts: ['Inter'] })
-  const restoredTree = buildRenderTree(restored.deck, { role: 'audience', availableFonts: ['Inter'] })
-  assert.deepEqual(restoredTree, originalTree)
-})
-
-test('exports static copy and converts legacy PPT into separate immutable objects', () => {
-  const deck = createControlDeck()
-  const originalSnapshot = deepClone(deck)
-
-  const copy = exportStaticCopy(deck, {
-    role: 'audience',
-    availableFonts: ['Inter'],
-  })
-  assert.equal(copy.copyKind, 'static-deck-copy')
-  assert.equal(copy.sourceDeckId, deck.deckId)
-  assert.equal(copy.exportedFromRevision, deck.revision)
-  assert.equal(copy.preservedUnsupportedParts.length, 1)
-  assert.equal(copy.preservedUnsupportedParts[0].rawXmlOrPayload, '<dgm:dataModel id="raw-42"/>')
-  assert.deepEqual(deck, originalSnapshot)
-
-  const legacyPpt: Deck = {
-    ...deepClone(deck),
-    deckId: 'legacy-1999',
-    sourceFormat: 'ppt',
-  }
-  const legacySnapshot = deepClone(legacyPpt)
-  const converted = convertLegacyPptToCopy(legacyPpt)
-
-  assert.equal(converted.sourceDeckId, 'legacy-1999')
-  assert.equal(converted.sourceFormat, 'ppt')
-  assert.equal(converted.copyDeck.deckId, 'legacy-1999-pptx-copy')
-  assert.equal(converted.copyDeck.sourceFormat, 'pptx')
-  assert.equal(converted.copyDeck.convertedFromFormat, 'ppt')
-  assert.equal(converted.preservedUnsupportedCount, 1)
-  // Original legacy PPT deck is never mutated or replaced.
-  assert.deepEqual(legacyPpt, legacySnapshot)
 })

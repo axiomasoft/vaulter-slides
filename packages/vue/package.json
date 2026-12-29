@@ -1,0 +1,37 @@
+{
+  "name": "@vaulter/slides-vue",
+  "version": "1.0.0",
+  "description": "Vue 3 presentation viewer, presenter toolbar, speaker notes editor, and typed HTTP client for Vaulter Slides.",
+  "license": "proprietary",
+  "type": "module",
+  "engines": {
+    "node": ">=26.13.1"
+  },
+  "vaulter": {
+    "api": "1"
+  },
+  "files": [
+    "dist"
+  ],
+  "main": "./dist/vaulter-slides-vue.js",
+  "module": "./dist/vaulter-slides-vue.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/vaulter-slides-vue.js"
+    },
+    "./style.css": "./dist/vaulter-slides-vue.css"
+  },
+  "scripts": {
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json",
+    "build": "vue-tsc --noEmit -p tsconfig.json && vite build",
+    "test": "vitest run --config ../../vitest.config.ts"
+  },
+  "dependencies": {
+    "@vaulter/slides-runtime": "^1.0.0"
+  },
+  "peerDependencies": {
+    "vue": "^3.5.0"
+  }
+}
